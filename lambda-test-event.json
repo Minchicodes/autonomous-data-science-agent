@@ -1,0 +1,5 @@
+{
+  "user_question": "Analyze customer churn by contract type and identify statistically significant differences.",
+  "dataset_s3_key": "datasets/telco_churn.csv",
+  "dataset_bucket": "autonomous-ds-agent-storage-2026"
+}

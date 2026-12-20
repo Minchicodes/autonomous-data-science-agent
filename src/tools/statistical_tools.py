@@ -196,6 +196,7 @@ def correlation_analysis(
     }
 
 
+
 def hypothesis_testing(
     df: pd.DataFrame,
     group_column: str,
@@ -204,22 +205,19 @@ def hypothesis_testing(
     """
     Perform an appropriate basic hypothesis test.
 
-    Numeric outcome + two groups:
-        Welch's independent two-sample t-test.
+    Numeric outcome:
+        - Two groups: Welch's independent two-sample t-test.
+        - Three or more groups: Welch's ANOVA.
 
-    Two categorical variables:
-        Chi-square test of independence.
+    Categorical outcome:
+        - Chi-square test of independence.
     """
 
     if group_column not in df.columns:
-        raise ValueError(
-            f"Column not found: {group_column}"
-        )
+        raise ValueError(f"Column not found: {group_column}")
 
     if value_column not in df.columns:
-        raise ValueError(
-            f"Column not found: {value_column}"
-        )
+        raise ValueError(f"Column not found: {value_column}")
 
     data = df[[group_column, value_column]].dropna()
 
@@ -231,49 +229,70 @@ def hypothesis_testing(
         errors="coerce"
     )
 
-    # Case 1: Numerical outcome compared across two groups.
+    # Case 1: Numerical outcome compared across groups.
     if numeric_value.notna().all():
 
-        groups = data[group_column].unique()
+        numeric_data = data.copy()
+        numeric_data["_numeric_value"] = numeric_value
 
-        if len(groups) != 2:
+        grouped = numeric_data.groupby(
+            group_column,
+            sort=False
+        )["_numeric_value"]
+
+        groups = {
+            str(name): values
+            for name, values in grouped
+        }
+
+        if len(groups) < 2:
             raise ValueError(
-                "Welch's t-test requires exactly two groups."
+                "Numerical hypothesis testing requires at least two groups."
             )
 
-        group_1 = numeric_value[
-            data[group_column] == groups[0]
-        ]
-
-        group_2 = numeric_value[
-            data[group_column] == groups[1]
-        ]
-
-        if min(len(group_1), len(group_2)) < 2:
+        if any(len(values) < 2 for values in groups.values()):
             raise ValueError(
                 "Each group must contain at least two observations."
             )
 
-        statistic, p_value = stats.ttest_ind(
-            group_1,
-            group_2,
-            equal_var=False
-        )
+        group_summary = {
+            name: {
+                "count": int(len(values)),
+                "mean": float(values.mean()),
+                "standard_deviation": float(values.std())
+            }
+            for name, values in groups.items()
+        }
+
+        samples = list(groups.values())
+
+        # Two groups: Welch's t-test.
+        if len(samples) == 2:
+
+            statistic, p_value = stats.ttest_ind(
+                samples[0],
+                samples[1],
+                equal_var=False
+            )
+
+            test_name = "Welch's independent t-test"
+
+        # Three or more groups: Welch's ANOVA.
+        else:
+
+            statistic, p_value = stats.f_oneway(
+                *samples,
+                equal_var=False
+            )
+
+            test_name = "Welch's ANOVA"
 
         return {
-            "test": "Welch's independent t-test",
+            "test": test_name,
             "group_column": group_column,
             "value_column": value_column,
-            "groups": {
-                str(groups[0]): {
-                    "count": int(len(group_1)),
-                    "mean": float(group_1.mean())
-                },
-                str(groups[1]): {
-                    "count": int(len(group_2)),
-                    "mean": float(group_2.mean())
-                }
-            },
+            "number_of_groups": len(groups),
+            "groups": group_summary,
             "statistic": float(statistic),
             "p_value": float(p_value),
             "significant_at_0_05": bool(p_value < 0.05)
@@ -285,7 +304,10 @@ def hypothesis_testing(
         data[value_column]
     )
 
-    if contingency_table.shape[0] < 2 or contingency_table.shape[1] < 2:
+    if (
+        contingency_table.shape[0] < 2
+        or contingency_table.shape[1] < 2
+    ):
         raise ValueError(
             "Chi-square testing requires at least two "
             "categories in each variable."
@@ -306,6 +328,7 @@ def hypothesis_testing(
         "contingency_table": contingency_table.to_dict(),
         "minimum_expected_frequency": float(expected.min())
     }
+
 
 
 def outlier_analysis(

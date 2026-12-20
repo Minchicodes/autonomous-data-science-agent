@@ -2,11 +2,11 @@
 import json
 import os
 
-from dotenv import load_dotenv
-from pydantic import BaseModel, Field
-from langchain_google_genai import ChatGoogleGenerativeAI
 
-load_dotenv()
+from pydantic import BaseModel, Field
+
+
+from src.llm.llm_factory import create_structured_llm
 
 
 class KeyFinding(BaseModel):
@@ -33,23 +33,7 @@ class AnalysisReport(BaseModel):
 
 
 def create_report_model():
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY is missing from environment.")
-
-    model_name = os.getenv("MODEL_NAME", "gemini-3.1-flash-lite")
-
-    llm = ChatGoogleGenerativeAI(
-        model=model_name,
-        temperature=0,
-        api_key=api_key,
-    )
-
-    return llm.with_structured_output(
-        AnalysisReport,
-        method="json_schema",
-    )
+    return create_structured_llm(AnalysisReport)
 
 
 def generate_analysis_report(
@@ -60,6 +44,9 @@ def generate_analysis_report(
 
     model = create_report_model()
     segment_churn_rates = calculate_segment_churn_rates(
+    execution_results
+)
+    verified_statistics = build_verified_statistics(
     execution_results
 )
     prompt = f"""
@@ -77,6 +64,9 @@ EVALUATOR ASSESSMENT:
 
 SEGMENT CHURN RATES:
 {json.dumps(segment_churn_rates, indent=2)}
+
+VERIFIED STATISTICS:
+{verified_statistics}
 
 REPORT REQUIREMENTS:
 
@@ -145,12 +135,35 @@ REPORT REQUIREMENTS:
     or pricing difference causes churn without additional
     supporting evidence.
 
+22. Treat VERIFIED STATISTICS as the authoritative numerical
+    source. Do not reproduce approximate or conflicting values.
+
+23. The final report must include the VERIFIED STATISTICS
+    section verbatim. Do not paraphrase or modify it.
+
+24. Use association-based language. Avoid causal claims.
+
+
 Write for a business audience. Be specific, concise and evidence-based.
 
 Return the structured report now.
 """
 
-    return model.invoke(prompt)
+    report = model.invoke(prompt)
+
+    verified_statistics = build_verified_statistics(
+        execution_results
+    )
+
+    return report.model_copy(
+        update={
+            "conclusion": (
+                report.conclusion
+                + "\n\n"
+                + verified_statistics
+            )
+        }
+    )
 
 
 def format_report(report: AnalysisReport) -> str:
@@ -204,16 +217,24 @@ def format_report(report: AnalysisReport) -> str:
     return "\n\n".join(sections)
 
 
+
 def calculate_segment_churn_rates(execution_results):
     """
-    Calculate churn rates from categorical hypothesis-test
-    contingency tables. Uses Python for deterministic calculations.
+    Calculate churn rates deterministically from chi-square
+    contingency tables.
+
+    Supports both orientations:
+      1. {churn_status: {segment: count}}
+      2. {segment: {churn_status: count}}
     """
 
     segment_rates = []
 
+    churn_yes_labels = {"yes", "true", "1", "churned"}
+    churn_no_labels = {"no", "false", "0", "not churned"}
+
     for item in execution_results:
-        if item["status"] != "success":
+        if item.get("status") != "success":
             continue
 
         result = item.get("result", {})
@@ -221,21 +242,188 @@ def calculate_segment_churn_rates(execution_results):
         if result.get("test") != "Chi-square test of independence":
             continue
 
+        if str(result.get("value_column", "")).lower() != "churn":
+            continue
+
         table = result.get("contingency_table", {})
 
-        for category, counts in table.items():
-            churned = counts.get("Yes", 0)
-            total = sum(counts.values())
+        if not isinstance(table, dict) or not table:
+            continue
 
-            if total == 0:
+        outer_labels = {
+            str(label).strip().lower(): label
+            for label in table.keys()
+        }
+
+        # Orientation 1: churn status is the outer dictionary.
+        if (
+            any(label in churn_yes_labels for label in outer_labels)
+            and any(label in churn_no_labels for label in outer_labels)
+        ):
+            yes_label = next(
+                original
+                for normalized, original in outer_labels.items()
+                if normalized in churn_yes_labels
+            )
+
+            no_label = next(
+                original
+                for normalized, original in outer_labels.items()
+                if normalized in churn_no_labels
+            )
+
+            yes_counts = table[yes_label]
+            no_counts = table[no_label]
+
+            if not isinstance(yes_counts, dict) or not isinstance(no_counts, dict):
                 continue
 
-            segment_rates.append({
-                "variable": result["value_column"],
-                "category": category,
-                "churned_customers": churned,
-                "total_customers": total,
-                "churn_rate": round(churned / total * 100, 2),
-            })
+            categories = set(yes_counts) | set(no_counts)
+
+            for category in categories:
+                churned = int(yes_counts.get(category, 0))
+                not_churned = int(no_counts.get(category, 0))
+                total = churned + not_churned
+
+                if total == 0:
+                    continue
+
+                segment_rates.append({
+                    "variable": result.get("group_column"),
+                    "category": str(category),
+                    "churned_customers": churned,
+                    "total_customers": total,
+                    "churn_rate": round(churned / total * 100, 2),
+                })
+
+        else:
+            # Orientation 2: segment is the outer dictionary.
+            for category, counts in table.items():
+                if not isinstance(counts, dict):
+                    continue
+
+                normalized_labels = {
+                    str(label).strip().lower(): label
+                    for label in counts.keys()
+                }
+
+                yes_label = next(
+                    (
+                        original
+                        for normalized, original in normalized_labels.items()
+                        if normalized in churn_yes_labels
+                    ),
+                    None,
+                )
+
+                no_label = next(
+                    (
+                        original
+                        for normalized, original in normalized_labels.items()
+                        if normalized in churn_no_labels
+                    ),
+                    None,
+                )
+
+                if yes_label is None or no_label is None:
+                    continue
+
+                churned = int(counts.get(yes_label, 0))
+                not_churned = int(counts.get(no_label, 0))
+                total = churned + not_churned
+
+                if total == 0:
+                    continue
+
+                segment_rates.append({
+                    "variable": result.get("group_column"),
+                    "category": str(category),
+                    "churned_customers": churned,
+                    "total_customers": total,
+                    "churn_rate": round(churned / total * 100, 2),
+                })
 
     return segment_rates
+
+
+def build_verified_statistics(execution_results: list[dict]) -> str:
+    """
+    Build a deterministic statistics section from successful
+    execution results. These values are sourced directly from
+    Python statistical calculations, not LLM-generated text.
+    """
+
+    lines = ["## Verified Statistical Results"]
+
+    for item in execution_results:
+        if item.get("status") != "success":
+            continue
+
+        result = item.get("result", {})
+        test = result.get("test", "")
+
+        if test == "Chi-square test of independence":
+            if str(result.get("value_column", "")).lower() != "churn":
+                continue
+
+            lines.append(
+                f"\n### Churn by {result.get('group_column', 'category')}"
+            )
+
+            lines.append(
+                f"- Test: {test}"
+            )
+            lines.append(
+                f"- Chi-square statistic: {result['statistic']:.3f}"
+            )
+            lines.append(
+                f"- Degrees of freedom: {result['degrees_of_freedom']}"
+            )
+            lines.append(
+                f"- p-value: {result['p_value']:.3e}"
+            )
+
+        elif test == "Welch's ANOVA":
+            lines.append(
+                f"\n### {result.get('value_column', 'Numerical variable')} "
+                f"by {result.get('group_column', 'category')}"
+            )
+
+            lines.append(
+                f"- Test: {test}"
+            )
+            lines.append(
+                f"- F-statistic: {result['statistic']:.3f}"
+            )
+
+            p_value = result["p_value"]
+
+            if p_value == 0:
+                p_text = "< numerical reporting precision"
+            else:
+                p_text = f"{p_value:.3e}"
+
+            lines.append(f"- p-value: {p_text}")
+
+            for group, stats in result.get("groups", {}).items():
+                lines.append(
+                    f"- {group}: mean = {stats['mean']:.2f}, "
+                    f"count = {stats['count']}"
+                )
+
+    segment_rates = calculate_segment_churn_rates(
+        execution_results
+    )
+
+    if segment_rates:
+        lines.append("\n### Exact Segment Churn Rates")
+
+        for segment in segment_rates:
+            lines.append(
+                f"- {segment['category']}: "
+                f"{segment['churn_rate']:.2f}% "
+                f"({segment['churned_customers']}/"
+                f"{segment['total_customers']} customers)"
+            )
+
+    return "\n".join(lines)

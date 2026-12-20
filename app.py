@@ -1,12 +1,8 @@
-
-import tempfile
-from pathlib import Path
-
 import pandas as pd
 import streamlit as st
 import plotly.express as px
 
-from src.agents.workflow import build_workflow
+from src.aws.lambda_client import invoke_analysis
 
 
 # --------------------------------------------------
@@ -26,18 +22,25 @@ st.write(
 )
 
 
-# --------------------------------------------------
-# Workflow initialization
-# --------------------------------------------------
-
-@st.cache_resource
-def get_agent():
-    return build_workflow()
-
+# # --------------------------------------------------
+# # Workflow initialization
+# # --------------------------------------------------
+# @st.cache_resource
+# def get_agent():
+#     return build_workflow()
 
 # --------------------------------------------------
 # Sidebar: dataset upload
 # --------------------------------------------------
+
+
+import pandas as pd
+import streamlit as st
+
+from src.aws.s3_client import upload_file
+import os
+
+BUCKET = "autonomous-ds-agent-storage-2026"
 
 st.sidebar.header("Dataset")
 
@@ -49,9 +52,10 @@ uploaded_file = st.sidebar.file_uploader(
 if uploaded_file is not None:
     st.sidebar.success(f"Uploaded: {uploaded_file.name}")
 
-    # Preview the uploaded dataset
     try:
+        # Preview the uploaded dataset
         preview_df = pd.read_csv(uploaded_file)
+
         st.sidebar.caption(
             f"{preview_df.shape[0]:,} rows × "
             f"{preview_df.shape[1]} columns"
@@ -63,8 +67,34 @@ if uploaded_file is not None:
                 use_container_width=True,
             )
 
+        # Save uploaded file temporarily
+        os.makedirs("data/uploads", exist_ok=True)
+
+        local_path = os.path.join(
+            "data/uploads",
+            uploaded_file.name
+        )
+
+        uploaded_file.seek(0)
+
+        with open(local_path, "wb") as file:
+            file.write(uploaded_file.getvalue())
+
+        # Upload to S3
+        s3_key = f"datasets/{uploaded_file.name}"
+
+        upload_file(
+            local_path=local_path,
+            bucket=BUCKET,
+            s3_key=s3_key
+        )
+
+        st.sidebar.success("Dataset successfully saved to S3!")
+
+        st.session_state["dataset_s3_key"] = s3_key
+
     except Exception as error:
-        st.sidebar.error(f"Could not preview CSV: {error}")
+        st.sidebar.error(f"Dataset upload failed: {error}")
 
 
 # --------------------------------------------------
@@ -94,6 +124,7 @@ run_button = st.button(
 # Execute agent
 # --------------------------------------------------
 
+
 if run_button:
 
     if uploaded_file is None:
@@ -102,42 +133,22 @@ if run_button:
     elif not user_question.strip():
         st.warning("Please enter a business question.")
 
+    elif not st.session_state.get("dataset_s3_key"):
+        st.warning("Dataset is not available in S3. Please upload again.")
+
     else:
-        temp_path = None
-
         try:
-            # Save uploaded CSV temporarily.
-            # Close the file before LangGraph reads it
-            # (important on Windows).
-            with tempfile.NamedTemporaryFile(
-                suffix=".csv",
-                delete=False,
-            ) as temp_file:
-                temp_file.write(uploaded_file.getvalue())
-                temp_path = temp_file.name
-
-            agent = get_agent()
-
-            initial_state = {
-                "user_question": user_question.strip(),
-                "dataset_path": temp_path,
-                "dataset_profile": {},
-                "analysis_plan": {},
-                "pending_steps": [],
-                "execution_results": [],
-                "evaluation": {},
-                "evaluation_round": 0,
-                "status": "not_started",
-                "final_report": "",
-                "charts": [],
-            }
-
             with st.spinner(
-                "The agent is analyzing your dataset..."
+                "The agent is analyzing your dataset on AWS..."
             ):
-                result = agent.invoke(initial_state)
+                result = invoke_analysis(
+                    user_question=user_question.strip(),
+                    dataset_s3_key=st.session_state["dataset_s3_key"],
+                    dataset_bucket=BUCKET,
+                )
 
-            st.success("Analysis completed!")
+                st.success("Analysis completed!")
+
 
             # ------------------------------------------
             # Execution status
@@ -336,7 +347,4 @@ if run_button:
             st.error(f"Analysis failed: {error}")
             st.exception(error)
 
-        finally:
-            # Remove temporary uploaded CSV.
-            if temp_path and Path(temp_path).exists():
-                Path(temp_path).unlink()
+

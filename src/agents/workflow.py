@@ -10,6 +10,7 @@ from src.agents.planner import create_analysis_plan
 from src.agents.evaluator import evaluate_analysis
 from src.agents.report_generator import generate_analysis_report, format_report
 from src.agents.chart_generator import generate_chart_specs
+from src.ingestion.s3_loader import load_dataset_from_s3
 
 from src.tools.statistical_tools import (
     missing_value_analysis,
@@ -33,6 +34,8 @@ class AgentState(TypedDict):
     status: str
     final_report: str
     charts: list[dict]
+    dataset_s3_key: str | None
+    dataset_bucket: str | None
 
 
 TOOL_REGISTRY = {
@@ -49,8 +52,17 @@ def to_json_safe(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
+
 def plan_node(state: AgentState) -> dict:
-    df = load_dataset(state["dataset_path"])
+
+    if state.get("dataset_s3_key"):
+        df = load_dataset_from_s3(
+            bucket=state["dataset_bucket"],
+            s3_key=state["dataset_s3_key"],
+        )
+    else:
+        df = load_dataset(state["dataset_path"])
+
     profile = profile_dataset(df)
 
     plan = create_analysis_plan(
@@ -69,8 +81,15 @@ def plan_node(state: AgentState) -> dict:
     }
 
 
+
 def execute_node(state: AgentState) -> dict:
-    df = load_dataset(state["dataset_path"])
+    if state.get("dataset_s3_key"):
+        df = load_dataset_from_s3(
+            bucket=state["dataset_bucket"],
+            s3_key=state["dataset_s3_key"],
+        )
+    else:
+        df = load_dataset(state["dataset_path"])
 
     new_results = []
 

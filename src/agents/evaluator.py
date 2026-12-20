@@ -1,14 +1,14 @@
 
 import json
-import os
 
-from dotenv import load_dotenv
+
 from pydantic import BaseModel, Field
-from langchain_google_genai import ChatGoogleGenerativeAI
+
+from src.llm.llm_factory import create_structured_llm
 
 from src.agents.planner import AnalysisStep
 
-load_dotenv()
+
 
 
 class EvaluationDecision(BaseModel):
@@ -36,23 +36,7 @@ class EvaluationDecision(BaseModel):
 
 
 def create_evaluator_model():
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY is missing from environment.")
-
-    model_name = os.getenv("MODEL_NAME", "gemini-3.1-flash-lite")
-
-    llm = ChatGoogleGenerativeAI(
-        model=model_name,
-        temperature=0,
-        api_key=api_key,
-    )
-
-    return llm.with_structured_output(
-        EvaluationDecision,
-        method="json_schema",
-    )
+    return create_structured_llm(EvaluationDecision)
 
 
 def evaluate_analysis(

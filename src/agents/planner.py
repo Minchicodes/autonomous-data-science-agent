@@ -5,10 +5,10 @@ from pydantic import BaseModel, Field
 
 
 import json
-import os
+from src.llm.llm_factory import create_structured_llm
 
 from dotenv import load_dotenv
-from langchain_google_genai import ChatGoogleGenerativeAI
+
 
 
 load_dotenv()
@@ -95,29 +95,9 @@ AVAILABLE_TOOLS = {
 
 
 def create_planner_model():
+    return create_structured_llm(AnalysisPlan)
 
-    api_key = os.getenv("GEMINI_API_KEY")
 
-    if not api_key:
-        raise ValueError(
-            "GEMINI_API_KEY is missing from environment."
-        )
-
-    model_name = os.getenv(
-        "MODEL_NAME",
-        "gemini-3.1-flash-lite"
-    )
-
-    llm = ChatGoogleGenerativeAI(
-        model=model_name,
-        temperature=0,
-        api_key=api_key
-    )
-
-    return llm.with_structured_output(
-        AnalysisPlan,
-        method="json_schema"
-    )
 
 
 def create_analysis_plan(
@@ -125,7 +105,9 @@ def create_analysis_plan(
     dataset_profile: dict
 ) -> AnalysisPlan:
     """
-    Generate a dynamic analysis plan using Gemini.
+   
+    Generate a dynamic analysis plan using the configured LLM provider.
+
     """
 
     planner = create_planner_model()

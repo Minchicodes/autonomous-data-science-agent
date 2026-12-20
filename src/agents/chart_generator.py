@@ -61,23 +61,47 @@ def generate_chart_specs(
             if str(target_column).lower() != "churn":
                 continue
 
-            first_row = next(iter(table.values()))
+            
+            # Support both possible contingency-table orientations.
+            churn_label = _find_churn_label(table.keys())
 
-            if not isinstance(first_row, dict):
-                continue
+            if churn_label is not None:
+                # Structure: {churn_label: {group: count}}
+                group_counts = table[churn_label]
 
-            churn_label = _find_churn_label(first_row.keys())
+            else:
+                # Structure: {group: {churn_label: count}}
+                first_row = next(iter(table.values()))
 
-            if churn_label is None:
-                continue
+                if not isinstance(first_row, dict):
+                    continue
 
+                churn_label = _find_churn_label(first_row.keys())
+
+                if churn_label is None:
+                    continue
+
+                group_counts = {
+                    category: counts.get(churn_label, 0)
+                    for category, counts in table.items()
+                    if isinstance(counts, dict)
+                }
+
+            # Calculate total observations per group.
             categories = []
             churn_rates = []
 
-            for category, counts in table.items():
-
-                churned = counts.get(churn_label, 0)
-                total = sum(counts.values())
+            for category, churned in group_counts.items():
+                if churn_label in table:
+                    counts = table
+                    total = sum(
+                        counts.get(label, {}).get(category, 0)
+                        for label in counts
+                        if isinstance(counts.get(label), dict)
+                    )
+                else:
+                    counts = table.get(category, {})
+                    total = sum(counts.values())
 
                 if total == 0:
                     continue
@@ -89,6 +113,7 @@ def generate_chart_specs(
 
             if not categories:
                 continue
+
 
             p_value = result.get("p_value")
 
